@@ -17,7 +17,7 @@
 // Ne pas nommer une variable globale comme une propriété du navigateur (top, name, status…).
 'use strict';
 
-var VERSION = '1.0.11';
+var VERSION = '1.0.17';
 var TV_VERSION = '4.4.1';
 var CINEMETA = 'https://v3-cinemeta.strem.io/manifest.json';
 var TRAKT_DEFAULT = 'EQpDUWqtRawg2T1wY0v9IwqyaqM50diU9gBkIbHgb1k';
@@ -369,6 +369,19 @@ const RX = {
 };
 const FLAGS = { '🇫🇷': 'FR', '🇬🇧': 'EN', '🇺🇸': 'EN', '🇪🇸': 'ES', '🇩🇪': 'DE', '🇮🇹': 'IT', '🇯🇵': 'JA', '🇰🇷': 'KO', '🇨🇦': 'VFQ', '🇧🇪': 'BE', '🇵🇹': 'PT', '🇧🇷': 'PT-BR', '🇷🇺': 'RU', '🇨🇳': 'ZH', '🇮🇳': 'HI' };
 const first = (list, s) => { const m = list.find(r => r[0].test(s)); return m ? m[1] : ''; };
+// Meilleure source (même barème que srcScore dans web/js/fiche.js) : badge « Recommandée » dans la liste.
+function srcScore(x) {
+  const p = x.p || (x.p = parseSrc(x)), L = p.langs || [];
+  const fr = L.some(l => /^(VFF|VFQ|VFI|VF2|VF|MULTI)$/.test(l)) || L.indexOf('FR') > -1 && L.indexOf('VOSTFR') < 0;
+  let n = (fr ? 100 : 0) + ({ '2160p': 40, '1080p': 30, '720p': 18, '480p': 6 }[p.q] || 0) + ({ REMUX: 12, BLURAY: 10, 'WEB-DL': 9, WEBRIP: 7, WEB: 7, HDTV: 5, DVD: 3, CAM: -500 }[p.kind] || 0);
+  const a = String(p.audio || '');
+  n += /atmos|truehd|dts-hd|dts:x/i.test(a) ? 6 : /eac3|dts/i.test(a) ? 4 : /ac3/i.test(a) ? 3 : /aac|opus/i.test(a) ? 2 : 0;
+  if (/Dolby Vision|HDR/.test(p.src || '')) n += 3;
+  if (/^HEVC/.test(p.codec || '')) n += 2;
+  if (L.indexOf('VOSTFR') > -1 && !fr) n += 20;
+  return n;
+}
+function bestSrc(list) { let b = null, bs = -Infinity; list.forEach(x => { const s = srcScore(x); if (s > bs) { bs = s; b = x; } }); return b; }
 function parseSrc(x) {
   const st = x.st, bh = st.behaviorHints || {}, desc = String(st.description || st.title || '');
   const lines = desc.split('\n').map(t => t.trim()).filter(Boolean);
@@ -450,7 +463,7 @@ function saveProgress(item, meta, video, t, d) {
   savePos();
   // Ce qu'on a regardé (avec ses genres) sert aux recommandations « Pour toi ».
   if (!HIST.length || HIST[0].id !== item.id) {
-    HIST = [{ id: item.id, type: item.type, n: item.name || (meta && meta.name) || '', g: rawGenres(meta).slice(0, 4) }].concat(HIST.filter(h => h.id !== item.id)).slice(0, 60);
+    HIST = [{ id: item.id, type: item.type, n: item.name || (meta && meta.name) || '', g: rawGenres(meta).slice(0, 4), p: (meta && meta.poster) || item.poster || '', at: Date.now() }].concat(HIST.filter(h => h.id !== item.id)).slice(0, 60);
     store.set('hist', HIST);
   }
   cwPut(item, meta, video, done ? 100 : Math.round(100 * t / d), done);

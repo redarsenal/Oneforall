@@ -31,7 +31,7 @@ const Sync = {
     try {
       const r = await fetch(this.url() + path, { method: 'POST', body: JSON.stringify(body || {}), signal: ctl.signal });
       const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(d.error || ('Erreur ' + r.status));
+      if (!r.ok) throw Object.assign(new Error(d.error || ('Erreur ' + r.status)), { status: r.status });
       return d;
     } finally { clearTimeout(to); }
   },
@@ -41,7 +41,7 @@ const Sync = {
     if (this.applying || !this.on() || !rk || !syncKeyOk(rk)) return;
     const s = JSON.stringify(syncProj(rk, v)), m = this.meta[rk];
     if (m && m.s === s) return;
-    const nm = { t: Date.now(), s };
+    const nm = { t: Date.now(), s, u: 1 };   // u : pas encore envoyé
     // Une liste modifiée garde la version d'avant (b) pour que le serveur sache ce qui a été ajouté ou retiré ici.
     if (syncIsList(rk)) { nm.d = 1; nm.b = m ? (m.d ? (m.b || '[]') : m.s) : '[]'; }
     this.meta[rk] = nm;
@@ -55,7 +55,7 @@ const Sync = {
         const n = localStorage.key(i);
         if (!n || n.indexOf(SYNC_PREFIX) !== 0) continue;
         const lk = n.slice(SYNC_PREFIX.length), k = syncRemote(lk);
-        if (k && syncKeyOk(k) && !this.meta[k]) this.meta[k] = syncIsList(k) ? { t: 1, s: JSON.stringify(syncProj(k, store.get(lk, null))), d: 1, b: '[]' } : { t: 1, s: JSON.stringify(syncProj(k, store.get(lk, null))) };
+        if (k && syncKeyOk(k) && !this.meta[k]) this.meta[k] = syncIsList(k) ? { t: 1, s: JSON.stringify(syncProj(k, store.get(lk, null))), d: 1, b: '[]', u: 1 } : { t: 1, s: JSON.stringify(syncProj(k, store.get(lk, null))), u: 1 };
       }
     } catch (e) {}
   },
@@ -68,13 +68,19 @@ const Sync = {
     this.busy = true;
     try {
       this.scan();
-      const keys = {};
+      // Allégée : seules les clés modifiées depuis le dernier envoi partent, et le serveur ne renvoie que ce qui diffère de `have`.
+      // Le premier échange après une mise à jour envoie tout (les anciennes versions ne marquaient pas ce qui restait à envoyer).
+      const all = !store.get('synclight', 0), keys = {}, have = {};
       Object.keys(this.meta).forEach(k => {
         const m = this.meta[k];
+        have[k] = m.t;
+        if (!all && !m.u && !m.d) return;
         keys[k] = { v: JSON.parse(m.s), t: m.t };
         if (m.d) keys[k].b = JSON.parse(m.b || '[]');
       });
-      const d = await this.call('/sync/' + this.id(), { keys });
+      const d = await this.call('/sync/' + this.id(), { keys, have });
+      if (all) store.set('synclight', 1);
+      Object.keys(keys).forEach(k => { const m = this.meta[k]; if (m && m.t === keys[k].t) delete m.u; });
       // Les listes envoyées sont fusionnées côté serveur : leur version d'avant ne sert plus (sauf si elles ont encore changé pendant l'envoi).
       Object.keys(keys).forEach(k => { const m = this.meta[k]; if (m && m.d && m.t === keys[k].t) { delete m.d; delete m.b; } });
       let changed = 0;
@@ -102,6 +108,8 @@ const Sync = {
       if (changed) this.reload(quiet);
       return true;
     } catch (e) {
+      // Le groupe a été supprimé depuis un autre appareil : on s'en détache, les données restent sur cet appareil.
+      if (e.status === 410) { this.leave(); toast('Le groupe de synchro a été supprimé : synchro arrêtée sur cet appareil.', true); return false; }
       if (!quiet) toast('Synchro : ' + (e.name === 'AbortError' ? 'pas de réponse' : e.message), true);
       return false;
     } finally { this.busy = false; }
@@ -131,6 +139,8 @@ const Sync = {
     await this.run(true);
     return true;
   },
+  // Supprime le groupe sur le serveur (les autres appareils s'en détachent à leur prochaine synchro), puis quitte ici.
+  async forget() { await this.call('/forget/' + this.id()); this.leave(); },
   leave() { store.set('syncid', null); this.meta = {}; store.set('syncmeta', {}); }
 };
 // Toute écriture d'une clé synchronisée est datée au passage.
