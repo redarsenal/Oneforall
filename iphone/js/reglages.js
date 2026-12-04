@@ -397,3 +397,4 @@ if (/OFA1/.test(hash)) {
 }
 setTimeout(() => { Sync.run(true); Trakt.sync(); liveLoad(); }, 1500);
 setInterval(() => { if (!document.hidden) Sync.run(true); }, 5 * 60e3);
+setInterval(() => { if (Sync.later && !Sync.playing()) Sync.run(true); }, 5000);   // synchro retardée par une lecture : part à la sortie du lecteur

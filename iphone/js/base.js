@@ -53,11 +53,51 @@ const store = {
   get(k, d) { try { const x = localStorage.getItem('ofa_' + k); return x == null ? d : JSON.parse(x); } catch (e) { return d; } },
   set(k, v) {
     try { localStorage.setItem('ofa_' + k, JSON.stringify(v)); } catch (e) {
-      try { localStorage.removeItem('ofa_home'); localStorage.setItem('ofa_' + k, JSON.stringify(v)); } catch (e2) {}
+      try { localStorage.removeItem('ofa_home'); localStorage.setItem('ofa_' + k, JSON.stringify(v)); } catch (e2) { store.full(); }
     }
     return v;
+  },
+  // Mémoire pleine : le réglage n'a pas pu être enregistré. On prévient une seule fois, sans rien bloquer.
+  full() {
+    if (this.warned) return;
+    this.warned = true;
+    try { if (typeof toast === 'function') toast('Mémoire pleine : la dernière modification n’a pas été enregistrée. Libère de la place (Réglages).', true); } catch (e) {}
   }
 };
+// Code parental : stocké et synchronisé sous forme d'empreinte SHA-256 (« h1:… »), jamais en clair. Un ancien code en clair reste accepté, puis est remplacé par son empreinte.
+function sha256hex(msg) {
+  const K = [], H = [];
+  for (let n = 2, c = 0; c < 64; n++) {
+    let p = true;
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) { p = false; break; }
+    if (!p) continue;
+    if (c < 8) H[c] = (Math.pow(n, 1 / 2) % 1) * 4294967296 | 0;
+    K[c++] = (Math.pow(n, 1 / 3) % 1) * 4294967296 | 0;
+  }
+  const b = unescape(encodeURIComponent(msg)), l = b.length * 8, w = new Array((((l + 64) >> 9) + 1) * 16).fill(0);
+  for (let i = 0; i < b.length; i++) w[i >> 2] |= b.charCodeAt(i) << (24 - (i % 4) * 8);
+  w[l >> 5] |= 0x80 << (24 - l % 32);
+  w[(((l + 64) >> 9) << 4) + 15] = l;
+  const rot = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let i = 0; i < w.length; i += 16) {
+    const t = w.slice(i, i + 16);
+    for (let j = 16; j < 64; j++) {
+      const a = t[j - 15], c = t[j - 2];
+      t[j] = (t[j - 16] + (rot(a, 7) ^ rot(a, 18) ^ (a >>> 3)) + t[j - 7] + (rot(c, 17) ^ rot(c, 19) ^ (c >>> 10))) | 0;
+    }
+    let [a, b2, c, d, e, f, g, h] = H;
+    for (let j = 0; j < 64; j++) {
+      const t1 = h + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + ((e & f) ^ (~e & g)) + K[j] + t[j];
+      const t2 = (rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + ((a & b2) ^ (a & c) ^ (b2 & c));
+      h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b2; b2 = a; a = (t1 + t2) | 0;
+    }
+    const o = [a, b2, c, d, e, f, g, h];
+    for (let j = 0; j < 8; j++) H[j] = (H[j] + o[j]) | 0;
+  }
+  return H.map(x => ('00000000' + (x >>> 0).toString(16)).slice(-8)).join('');
+}
+const pinHash = p => 'h1:' + sha256hex('oneforall-parental:' + p);
+const pinOk = (p, stored) => !!stored && (stored === pinHash(p) || stored === p);
 // Gros caches (chaînes IPTV) : IndexedDB, sans le plafond de ~5 Mo de localStorage ; null / false si indisponible.
 const idb = (() => {
   let db = null;

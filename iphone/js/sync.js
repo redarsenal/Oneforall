@@ -11,6 +11,8 @@ const syncLocal = r => {
   const m = r.match(/^(cw|lib|hist|pos|recent|livefav)_(.+)$/);
   return m ? (m[2] === store.get('syncpid', null) ? m[1] : null) : r;
 };
+// Listes d'éléments à identifiant (Ma liste, historique) : le serveur les fusionne titre par titre au lieu de garder la plus récente en entier.
+const syncIsList = k => /^(lib|hist)_/.test(k);
 const syncProj = (k, v) => {
   if (k !== 'cfg') return v;
   const o = {}; SYNC_CFG.forEach(n => { if (v && v[n] !== undefined) o[n] = v[n]; });
@@ -39,7 +41,10 @@ const Sync = {
     if (this.applying || !this.on() || !rk || !syncKeyOk(rk)) return;
     const s = JSON.stringify(syncProj(rk, v)), m = this.meta[rk];
     if (m && m.s === s) return;
-    this.meta[rk] = { t: Date.now(), s };
+    const nm = { t: Date.now(), s };
+    // Une liste modifiée garde la version d'avant (b) pour que le serveur sache ce qui a été ajouté ou retiré ici.
+    if (syncIsList(rk)) { nm.d = 1; nm.b = m ? (m.d ? (m.b || '[]') : m.s) : '[]'; }
+    this.meta[rk] = nm;
     store.set('syncmeta', this.meta);
     this.push();
   },
@@ -50,18 +55,28 @@ const Sync = {
         const n = localStorage.key(i);
         if (!n || n.indexOf(SYNC_PREFIX) !== 0) continue;
         const lk = n.slice(SYNC_PREFIX.length), k = syncRemote(lk);
-        if (k && syncKeyOk(k) && !this.meta[k]) this.meta[k] = { t: 1, s: JSON.stringify(syncProj(k, store.get(lk, null))) };
+        if (k && syncKeyOk(k) && !this.meta[k]) this.meta[k] = syncIsList(k) ? { t: 1, s: JSON.stringify(syncProj(k, store.get(lk, null))), d: 1, b: '[]' } : { t: 1, s: JSON.stringify(syncProj(k, store.get(lk, null))) };
       }
     } catch (e) {}
   },
+  // Pendant une lecture, aucune synchro en tâche de fond (la connexion et la batterie vont à la vidéo) : elle part après la sortie du lecteur.
+  playing: () => typeof curScreen === 'function' && ((curScreen() || {}).cls === 'pl'),
   async run(quiet) {
     if (!this.on() || this.busy) return false;
+    if (quiet && this.playing()) { this.later = true; return false; }
+    this.later = false;
     this.busy = true;
     try {
       this.scan();
       const keys = {};
-      Object.keys(this.meta).forEach(k => { keys[k] = { v: JSON.parse(this.meta[k].s), t: this.meta[k].t }; });
+      Object.keys(this.meta).forEach(k => {
+        const m = this.meta[k];
+        keys[k] = { v: JSON.parse(m.s), t: m.t };
+        if (m.d) keys[k].b = JSON.parse(m.b || '[]');
+      });
       const d = await this.call('/sync/' + this.id(), { keys });
+      // Les listes envoyées sont fusionnées côté serveur : leur version d'avant ne sert plus (sauf si elles ont encore changé pendant l'envoi).
+      Object.keys(keys).forEach(k => { const m = this.meta[k]; if (m && m.d && m.t === keys[k].t) { delete m.d; delete m.b; } });
       let changed = 0;
       this.applying = true;
       try {

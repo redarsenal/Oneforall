@@ -86,7 +86,11 @@ function showTab(t) {
   // Profil enfant : le code parental (le même que sur la TV et le Mac) garde l'accès aux réglages, où se change de profil.
   if (t === 'set' && KID() && tab !== 'set') {
     const pin = store.get('kidpin', '');
-    if (pin && prompt('Code parental') !== pin) return toast('Code incorrect', true);
+    if (pin) {
+      const v = prompt('Code parental');
+      if (!pinOk(v || '', pin)) return toast('Code incorrect', true);
+      if (pin === v) store.set('kidpin', pinHash(v));   // ancien code en clair : remplacé par son empreinte
+    }
   }
   if (t === tab && !stack.length && roots[t]) { const r = roots[t]; r.el.scrollTo({ top: 0, behavior: 'smooth' }); if (r.focus) r.focus(); return; }
   while (stack.length) pop(true);
