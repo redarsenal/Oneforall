@@ -362,3 +362,4 @@ body.noanim *,body.noanim *::before,body.noanim *::after{animation:none!importan
 .hbt{display:flex;gap:2px}
 .dx .dp{color:var(--fg);text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
 .person .pbx{padding:8px 0 calc(var(--tabh) + 20px)}
+.s2 .rec{font-weight:700;color:#fff;background:var(--acc,#e50914);border-radius:5px;padding:1px 7px;font-size:11px}

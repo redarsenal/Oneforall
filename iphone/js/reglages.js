@@ -49,7 +49,7 @@ async function tmdbSearch(q) {
     if ((x.media_type !== 'movie' && x.media_type !== 'tv') || !x.poster_path) return;
     if ((x.genre_ids || []).some(g => g === 10763 || g === 10767)) return;   // ni info, ni talk-show
     const m = Math.max(titleMatch(x.title, q), titleMatch(x.name, q), titleMatch(x.original_title, q), titleMatch(x.original_name, q));
-    hits.push({ s: m + Math.log10((x.vote_count || 0) + 1), x });
+    hits.push({ s: m * 100 + Math.log10((x.vote_count || 0) + 1), x });   // la proximité du titre prime toujours : à proximité égale, le plus connu
   }));
   hits.sort((a, b) => b.s - a.s);
   const l = await pmap(hits.slice(0, 24), 8, h => tmdbItem(h.x, h.x.media_type));
@@ -133,16 +133,17 @@ function Search() {
 function Library() {
   const S = { cls: 'lib', k: 'all' };
   S.build = function () {
-    S.el.innerHTML = '<header class="hd"><h1>Ma liste</h1></header><div class="seg">' + [['all', 'Tout'], ['movie', 'Films'], ['series', 'Séries']].map(k => '<button data-a="k" data-k="' + k[0] + '">' + k[1] + '</button>').join('') + '</div><div class="lbx"></div>';
+    S.el.innerHTML = '<header class="hd"><h1>Ma liste</h1></header><div class="seg">' + [['all', 'Tout'], ['movie', 'Films'], ['series', 'Séries'], ['hist', 'Historique']].map(k => '<button data-a="k" data-k="' + k[0] + '">' + k[1] + '</button>').join('') + '</div><div class="lbx"></div>';
     S.render();
   };
   S.show = () => S.render();
   S.render = function () {
     if (!S.el) return;
     S.el.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', b.dataset.k === S.k));
-    const l = LIB.filter(m => S.k === 'all' || m.type === S.k);
+    // « Historique » : tout ce qu'on a lancé, le plus récent d'abord ; la fiche relance n'importe quel épisode vu.
+    const hist = S.k === 'hist', l = hist ? HIST.map(h => ({ id: h.id, type: h.type, name: h.n, poster: h.p || '' })) : LIB.filter(m => S.k === 'all' || m.type === S.k);
     S.el.querySelector('.lbx').innerHTML = l.length ? '<div class="grid">' + l.map(m => posterCard(m)).join('') + '</div>' :
-      '<p class="empty">Rien pour l’instant. Touche « + Ma liste » sur une fiche' + (Trakt.connected() ? ' (synchronisé avec Trakt).' : ', ou connecte Trakt dans Réglages.') + '</p>';
+      '<p class="empty">' + (hist ? 'Rien lancé pour l’instant : ce que tu regardes apparaît ici.' : 'Rien pour l’instant. Touche « + Ma liste » sur une fiche' + (Trakt.connected() ? ' (synchronisé avec Trakt).' : ', ou connecte Trakt dans Réglages.')) + '</p>';
   };
   S.act = (a, el) => { if (a === 'k') { S.k = el.dataset.k; S.render(); } };
   return S;
@@ -167,6 +168,50 @@ function applyTheme() {
   document.querySelectorAll('meta[name=theme-color]').forEach(m => m.setAttribute('content', night ? '#000000' : '#ECEAE5'));
 }
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+// Sauvegarde : un fichier .json avec les profils, les réglages et, pour ce profil, Ma liste, reprise, historique, avis.
+// Ni Trakt, ni IPTV, ni adresses d'addons (rien de secret).
+const BACKUP_KEYS = ['profiles', 'kidpin', 'cfg', 'suboff', 'introl', 'syncpid', 'cw', 'lib', 'hist', 'pos', 'recent', 'livefav', 'likes'];
+function backupBuild() {
+  const keys = {};
+  BACKUP_KEYS.forEach(k => { const v = store.get(k, undefined); if (v !== undefined) keys[k] = v; });
+  return JSON.stringify({ app: 'OneforAll', v: 1, from: 'iphone', at: new Date().toISOString(), keys }, null, 1);
+}
+// Renvoie le nombre de clés remises, ou lève une erreur lisible si le fichier n'est pas une sauvegarde de l'iPhone.
+function backupRestore(text) {
+  let o; try { o = JSON.parse(text); } catch (e) { throw new Error('Ce fichier n’est pas une sauvegarde OneforAll.'); }
+  if (!o || o.app !== 'OneforAll' || !o.keys || typeof o.keys !== 'object') throw new Error('Ce fichier n’est pas une sauvegarde OneforAll.');
+  if (o.from !== 'iphone') throw new Error('Cette sauvegarde ne vient pas de l’iPhone (utilise celle de l’iPhone).');
+  if (o.v > 1) throw new Error('Cette sauvegarde vient d’une version plus récente de l’app.');
+  let n = 0;
+  BACKUP_KEYS.forEach(k => { if (o.keys[k] !== undefined) { store.set(k, o.keys[k]); n++; } });
+  return n;
+}
+function backupSave() {
+  const name = 'OneforAll-sauvegarde-' + new Date().toISOString().slice(0, 10) + '.json', text = backupBuild();
+  const file = typeof File === 'function' ? new File([text], name, { type: 'application/json' }) : null;
+  if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], title: name }).catch(() => {});   // Fichiers, AirDrop, Mail… (annuler n'est pas une erreur)
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' })); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  toast('Sauvegarde enregistrée');
+}
+function backupPick() {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'application/json,.json';
+  inp.onchange = () => {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    f.text().then(t => {
+      const n = backupRestore(t);
+      toast('Sauvegarde restaurée (' + n + ' éléments). Redémarrage…');
+      setTimeout(() => location.reload(), 900);
+    }).catch(e => toast(e.message || 'Restauration impossible', true));
+  };
+  inp.click();
+}
 function Settings() {
   const S = { cls: 'set' };
   S.build = () => S.render();
@@ -184,14 +229,14 @@ function Settings() {
     const tk = Trakt.connected(), last = store.get('tsync', 0);
     S.el.innerHTML = '<header class="hd"><h1>Réglages</h1></header>' +
       '<h3>Trakt</h3><div class="grp">' + (tk ? line('tsync', 'Synchroniser maintenant', last ? 'Fait à ' + clock(new Date(last)) : '') + line('tout', 'Déconnecter Trakt', '', 'red') : line('tlink', 'Connecter Trakt', 'Reprise, vus, Ma liste')) + '</div>' +
-      '<h3>Synchro entre appareils</h3><div class="grp">' + (Sync.on() ? line('sync', 'Nouveau code pour un autre appareil', 'active') + line('syncpid', 'Profil synchronisé', (store.get('syncpid', null) && (store.get('profiles', []).find(x => x.id === store.get('syncpid', null)) || {}).name) || 'à choisir') + line('syncnow', 'Synchroniser maintenant', '') + line('syncoff', 'Arrêter la synchro', '', 'red') : line('sync', 'Activer la synchro', Sync.url() ? 'désactivée' : 'adresse manquante') + line('syncjoin', 'Entrer un code', '')) + '</div>' +
+      '<h3>Synchro entre appareils</h3><div class="grp">' + (Sync.on() ? line('sync', 'Nouveau code pour un autre appareil', 'active') + line('syncpid', 'Profil synchronisé', (store.get('syncpid', null) && (store.get('profiles', []).find(x => x.id === store.get('syncpid', null)) || {}).name) || 'à choisir') + line('syncnow', 'Synchroniser maintenant', '') + line('syncoff', 'Arrêter la synchro', '', 'red') + line('syncforget', 'Supprimer le groupe de synchro', '', 'red') : line('sync', 'Activer la synchro', Sync.url() ? 'désactivée' : 'adresse manquante') + line('syncjoin', 'Entrer un code', '')) + '</div>' +
       '<h3>Lecture</h3><div class="grp">' + line('player', 'Lecteur', lab(PLAYER_OPTS, CFG.player)) + line('ext', 'App vidéo (MKV, chaînes)', lab(EXT_OPTS, CFG.ext)) +
       line('sub', 'Langue des sous-titres', LANGS[CFG.subLang]) + tog('subauto', 'Sous-titres automatiques', CFG.subAuto, 'Jamais quand l’audio est en français ; sinon, choisis-les dans le lecteur') + '</div>' +
       '<h3>Direct</h3><div class="grp">' + line('liveq', 'Qualité des chaînes', LIVE_QL[CFG.liveQ]) +
       (XT() ? line('livere', HTTPS ? 'Liste des chaînes' : 'Recharger les chaînes', LIVE.ch.length ? plural(LIVE.ch.length, 'chaîne') : 'aucune') : line('code', 'IPTV', 'non configurée')) + '</div>' +
       '<h3>Addons</h3><div class="grp">' + line('addons', 'Gérer les addons', plural(addons.length, 'addon')) + line('code', 'Code de configuration', SETUP ? 'importé le ' + frDate(SETUP.at) : 'à coller') + '</div>' +
       '<h3>Apparence</h3><div class="grp">' + line('theme', 'Thème', lab(THEME_OPTS, CFG.theme)) + line('anim', 'Animations', lab(ANIM_OPTS, CFG.anim)) + '</div>' +
-      '<h3>Données</h3><div class="grp">' + line('clearcache', 'Vider le cache', 'catalogues, fiches') + line('clearhist', 'Vider « Reprendre la lecture »', '', 'red') + '</div>' +
+      '<h3>Données</h3><div class="grp">' + line('clearcache', 'Vider le cache', 'catalogues, fiches') + line('clearhist', 'Vider « Reprendre la lecture »', '', 'red') + line('backup', 'Enregistrer une sauvegarde', 'profils, Ma liste, réglages') + line('restore', 'Restaurer une sauvegarde', 'fichier .json') + '</div>' +
       '<p class="foot">OneforAll iPhone ' + VERSION + ' · base TV ' + TV_VERSION + '<br>' + (navigator.standalone ? 'Installée sur l’écran d’accueil' : 'Astuce : Partager → « Sur l’écran d’accueil » pour l’installer') + '</p>';
   };
   const lab2 = (opts, v) => (opts.find(o => o[0] === v) || [0, ''])[1];
@@ -218,6 +263,7 @@ function Settings() {
     }
     else if (a === 'syncnow') Sync.run(false).then(ok => { if (ok) toast('Synchronisé'); });
     else if (a === 'syncoff') { Sync.leave(); toast('Synchro arrêtée'); S.render(); }
+    else if (a === 'syncforget') sheet({ title: 'Supprimer le groupe de synchro ?', sub: 'Les données du groupe sont effacées du serveur et les autres appareils sont détachés à leur prochaine synchro. Les données restent sur chaque appareil.', items: [{ l: 'Supprimer', cls: 'red', f: () => { Sync.forget().then(() => { toast('Groupe supprimé'); S.render(); }, e => toast('Synchro : ' + e.message, true)); } }] });
     else if (a === 'tlink') push(TraktLink());
     else if (a === 'tsync') { toast('Synchronisation…'); Trakt.sync(true).then(ok => { if (ok) toast('Trakt synchronisé'); S.render(); }); }
     else if (a === 'tout') sheet({ title: 'Déconnecter Trakt ?', items: [{ l: 'Déconnecter', cls: 'red', f: () => { Trakt.disconnect(); S.render(); } }] });
@@ -235,6 +281,8 @@ function Settings() {
       Object.keys(homeCache).forEach(k => { delete homeCache[k]; }); store.set('home', {}); memo.clear(); streamCache.clear(); metaMemo.clear();
       homeDirty = true; toast('Cache vidé');
     }
+    else if (a === 'backup') backupSave();
+    else if (a === 'restore') sheet({ title: 'Restaurer une sauvegarde ?', sub: 'Remplace les profils, Ma liste, la reprise et les réglages de cet iPhone.', items: [{ l: 'Choisir le fichier…', cls: 'red', f: backupPick }] });
     else if (a === 'clearhist') sheet({ title: 'Vider l’historique ?', sub: 'Reprise et épisodes vus sur cet iPhone.', items: [{ l: 'Vider', cls: 'red', f: () => { CW = []; POS = {}; store.set('cw', CW); store.set('pos', POS); homeDirty = true; toast('Historique vidé'); } }] });
   };
   return S;

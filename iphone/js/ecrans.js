@@ -374,9 +374,25 @@ const EXT = {
 };
 function openExt(url, app) {
   const e = EXT[app || CFG.ext] || EXT.vlc;
-  toast('Ouverture dans ' + e[0] + '…');
+  launchApp(e[1](url), e[0]);
+}
+// Télécharger : VLC enregistre le fichier dans sa bibliothèque (visible dans l'app Fichiers, dossier VLC). Une page web ne peut pas
+// garder de gros fichiers elle-même (stockage limité, vidé par iOS, serveurs qui refusent la lecture par une page).
+const VLC_DL = (u, name) => 'vlc-x-callback://x-callback-url/download?url=' + encodeURIComponent(u) + '&filename=' + encodeURIComponent(name);
+function dlFileName(item, meta, video, x) {
+  const p = x.p || (x.p = parseSrc(x)), name = (meta && meta.name) || item.name || 'Titre';
+  const ext = ((/\.(mkv|mp4|avi|m4v|webm|mov|ts)$/i.exec(p.file || '') || /\.(mkv|mp4|avi|m4v|webm|mov|ts)(?:$|\?)/i.exec(x.st.url || '') || [])[1] || 'mkv').toLowerCase();
+  const y = (String((meta && meta.releaseInfo) || item.releaseInfo || '').match(/\d{4}/) || [])[0];
+  let base = video ? name + ' - S' + String(video.season || 0).padStart(2, '0') + 'E' + String(video.episode || 0).padStart(2, '0') + (video.title || video.name ? ' - ' + (video.title || video.name) : '') : name + (y ? ' (' + y + ')' : '');
+  base += ' - ' + [p.q === '2160p' ? '4K' : p.q, p.kind].filter(Boolean).join(' ');
+  base = base.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150);
+  return base + '.' + ext;
+}
+function launchApp(href, label) {
+  const e = [label];
+  toast('Ouverture dans ' + label + '…');
   const a = document.createElement('a');
-  a.href = e[1](url);
+  a.href = href;
   a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();
@@ -428,12 +444,13 @@ function Sources(item, meta, video) {
     const list = S.list = E.list.filter(fs[S.f].t);
     S.el.querySelector('.sfl').innerHTML = fs.map((f, i) => '<button class="chip' + (i === S.f ? ' on' : '') + '" data-a="filter" data-i="' + i + '">' + esc(f.l) + '</button>').join('');
     let h = '<div class="scount">' + (E.pending ? '<i class="spin"></i>Recherche dans ' + plural(E.pending, 'addon') + '… · ' : '') + plural(list.length, 'source') + '</div>', prev = '';
+    const best = list.length > 1 ? bestSrc(list) : null;
     list.forEach((x, i) => {
       const p = x.p;
       if (x.a !== prev) { h += '<div class="sgh">' + esc(x.a) + '</div>'; prev = x.a; }
       h += '<div class="sc" data-a="play" data-i="' + i + '"><div class="scq' + (p.q === '2160p' ? ' k4' : '') + '"><b>' + esc(p.q === '2160p' ? '4K' : p.q) + '</b><small>' + esc(p.kind || '') + '</small></div>' +
         '<div class="scm"><div class="s1">' + esc([p.src || srcName(x), p.codec, p.audio].filter(Boolean).join(' · ')) + '</div>' +
-        '<div class="s2">' + (p.langs.length ? '<span class="lgs">' + esc(p.langs.join(' ')) + '</span>' : '') + (p.size ? '<span>' + esc(p.size) + '</span>' : '') +
+        '<div class="s2">' + (p.langs.length ? '<span class="lgs">' + esc(p.langs.join(' ')) + '</span>' : '') + (x === best ? '<span class="rec">Recommandée</span>' : '') + (p.size ? '<span>' + esc(p.size) + '</span>' : '') +
         '<span class="' + (p.native ? 'nat' : 'extl') + '">' + (p.native ? 'iPhone' : EXT[CFG.ext][0]) + '</span></div>' +
         (p.file ? '<div class="s3">' + esc(p.file) + '</div>' : '') + '</div><button class="ib sm" data-a="more" data-i="' + i + '">' + IC.more + '</button></div>';
     });
@@ -468,6 +485,7 @@ function Sources(item, meta, video) {
       if (!x) return;
       const items = [{ l: 'Lire dans l’iPhone', sub: x.p.native ? 'Format compatible' : 'Peut échouer (' + (x.p.ext || 'format').toUpperCase() + ')', f: () => S.play(i, 'native') }];
       Object.keys(EXT).forEach(k => items.push({ l: 'Ouvrir dans ' + EXT[k][0], f: () => S.play(i, k) }));
+      if (!x.st.yt) items.push({ l: 'Télécharger dans VLC', sub: 'Fichiers › VLC, à lire hors ligne', f: () => launchApp(VLC_DL(x.st.url, dlFileName(item, meta, video, x)), 'VLC') });
       items.push({ l: 'Copier le lien', f: () => copy(x.st.url, 'Lien copié') });
       sheet({ title: x.p.file || srcName(x), sub: [x.a, x.p.size].filter(Boolean).join(' · '), items });
     }
